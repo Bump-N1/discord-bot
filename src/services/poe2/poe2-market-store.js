@@ -104,12 +104,32 @@ export async function removePoe2MarketSubscription(channelId) {
     });
 }
 
-export async function markPoe2MarketPosted(channelId, changeId) {
-    return await withStoreLock(async function() {
+const matchesSubscription = (current, expected) => current
+    && current.guildId === expected.guildId
+    && current.enabledAt === expected.enabledAt
+    && current.updatedAt === expected.updatedAt
+    && current.lastPostedChangeId === expected.lastPostedChangeId;
+
+export const isPoe2MarketPostCurrent = async (subscription, settings) => {
+    const state = await readState();
+    const current = state.settings[subscription.guildId];
+    if (!matchesSubscription(state.subscriptions[subscription.channelId], subscription)
+        || !Array.isArray(current?.selectedProducts)) {
+        return false;
+    }
+
+    return normalizeRealm(current.realm) === settings.realm
+        && normalizePostIntervalHours(current.postIntervalHours) === settings.postIntervalHours
+        && current.selectedProducts.length === settings.selectedProducts.length
+        && current.selectedProducts.every((product, index) => product?.id === settings.selectedProducts[index].id);
+};
+
+export const markPoe2MarketPosted = async (channelId, changeId, expected) => {
+    return await withStoreLock(async () => {
         const state = await readState();
         const subscription = state.subscriptions[channelId];
 
-        if (!subscription) {
+        if (!subscription || (expected && !matchesSubscription(subscription, expected))) {
             return null;
         }
 
@@ -120,7 +140,7 @@ export async function markPoe2MarketPosted(channelId, changeId) {
 
         return subscription;
     });
-}
+};
 
 async function withStoreLock(operation) {
     const pendingOperation = storeQueue.then(operation);

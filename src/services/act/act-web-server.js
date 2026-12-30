@@ -66,9 +66,18 @@ const POE2_WEB_ROOT = path.resolve(process.cwd(), 'src', 'web', 'poe2-market');
 const ARK_WEB_ROOT = path.resolve(process.cwd(), 'src', 'web', 'ark-edit');
 const ARK_BACKUP_WEB_ROOT = path.resolve(process.cwd(), 'src', 'web', 'ark-backup');
 const ASSET_ROOT = path.resolve(process.cwd(), 'assets');
-const completedCreateTokens = new Set();
-const completedArkEditTokens = new Set();
-const completedArkRestoreTokens = new Set();
+const usedTokens = new Map();
+
+const reserveToken = (token, expiresAt, message) => {
+    const now = Date.now();
+    for (const [key, expiry] of usedTokens) {
+        if (expiry < now) usedTokens.delete(key);
+    }
+    if (usedTokens.has(token)) throw new Error(message);
+    usedTokens.set(token, expiresAt);
+    return () => usedTokens.delete(token);
+};
+
 const POE2_EDIT_SCOPES = [POE2_EDIT_SCOPE, LEGACY_POE2_EDIT_SCOPE];
 const poe2IconCache = new Map();
 
@@ -358,16 +367,14 @@ async function handleArkEditModDetailsRequest(request, response) {
     }
 }
 
-async function handleArkEditSaveRequest(client, request, response) {
+const handleArkEditSaveRequest = async (client, request, response) => {
+    let release;
     try {
         const body = await readJsonBody(request);
         const token = String(body.token || '');
 
-        if (completedArkEditTokens.has(token)) {
-            throw new Error('この画面では既に保存済みです。Discordからもう一度開いてください。');
-        }
-
         const payload = verifyActWebToken(token, 'ark-edit');
+        release = reserveToken(token, payload.expiresAt, 'この画面では既に保存済みです。Discordからもう一度開いてください。');
         const arkConfig = getArkConfig();
         const result = await applyArkEdit({
             map: body.map,
@@ -380,19 +387,24 @@ async function handleArkEditSaveRequest(client, request, response) {
             throw new Error(result.message || '変更内容がありません。');
         }
 
-        completedArkEditTokens.add(token);
-        await postArkEditNotifications(client, arkConfig.notifyChannelId || payload.channelId, result);
+        release = null;
+        try {
+            await postArkEditNotifications(client, arkConfig.notifyChannelId || payload.channelId, result);
+        } catch (error) {
+            console.error('ARK edit notification failed:', error?.code || error?.name);
+        }
 
         sendJson(response, 200, {
             ok: true,
             result: result
         });
     } catch (error) {
+        release?.();
         sendJson(response, 400, {
             error: error.message
         });
     }
-}
+};
 
 async function handleArkBackupSessionRequest(url, response) {
     try {
@@ -410,23 +422,21 @@ async function handleArkBackupSessionRequest(url, response) {
     }
 }
 
-async function handleArkBackupRestoreRequest(client, request, response) {
+const handleArkBackupRestoreRequest = async (client, request, response) => {
+    let release;
     try {
         const body = await readJsonBody(request);
         const token = String(body.token || '');
 
-        if (completedArkRestoreTokens.has(token)) {
-            throw new Error('この画面では既に復元済みです。Discordからもう一度開いてください。');
-        }
-
         const payload = verifyActWebToken(token, 'ark-backup');
+        release = reserveToken(token, payload.expiresAt, 'この画面では既に復元済みです。Discordからもう一度開いてください。');
         const arkConfig = getArkConfig();
         const result = await restoreArkBackup(String(body.backupId || ''), {
             actorId: payload.userId,
             actorName: payload.displayName
         });
 
-        completedArkRestoreTokens.add(token);
+        release = null;
 
         try {
             await postArkBackupRestoreNotification(client, arkConfig.notifyChannelId || payload.channelId, result);
@@ -439,11 +449,12 @@ async function handleArkBackupRestoreRequest(client, request, response) {
             result: result
         });
     } catch (error) {
+        release?.();
         sendJson(response, 400, {
             error: error.message
         });
     }
-}
+};
 
 async function postArkEditNotifications(client, channelId, result) {
     const channel = await client.channels.fetch(channelId);
@@ -579,14 +590,12 @@ async function handleSessionRequest(url, response) {
     }
 }
 
-async function handleCreateRequest(client, request, response) {
+const handleCreateRequest = async (client, request, response) => {
+    let release;
     try {
         const body = await readJsonBody(request);
         const payload = verifyActWebToken(body.token, 'create');
-
-        if (completedCreateTokens.has(body.token)) {
-            throw new Error('このリンクでは募集を作成済みです。Discordの投稿から開いてください。');
-        }
+        release = reserveToken(body.token, payload.expiresAt, 'このリンクでは募集を作成済みです。Discordの投稿から開いてください。');
 
         const commonOptions = {
             datetime: requireText(body.datetime, '開始日時を入力してください。'),
@@ -619,7 +628,7 @@ async function handleCreateRequest(client, request, response) {
         }
 
         const postedParty = await postActDiscordMessage(client, party);
-        completedCreateTokens.add(body.token);
+        release = null;
         const manageUrl = buildActManageUrl({
             partyId: postedParty.id,
             userId: payload.userId,
@@ -630,11 +639,12 @@ async function handleCreateRequest(client, request, response) {
             manageUrl: manageUrl
         });
     } catch (error) {
+        release?.();
         sendJson(response, 400, {
             error: error.message
         });
     }
-}
+};
 
 async function handlePartyAction(client, request, response, partyId, action) {
     try {
@@ -879,7 +889,8 @@ async function sendFile(response, filePath, contentType) {
     }
 }
 
-async function readJsonBody(request) {
+const readJsonBody = async request => {
+    request.setEncoding('utf8');
     let content = '';
 
     for await (const chunk of request) {
@@ -890,11 +901,20 @@ async function readJsonBody(request) {
         }
     }
 
-    return JSON.parse(content || '{}');
-}
+    let body;
+    try {
+        body = JSON.parse(content);
+    } catch {
+        throw new Error('送信内容が正しくありません。');
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.token !== 'string') {
+        throw new Error('送信内容が正しくありません。');
+    }
+    return body;
+};
 
 function requireText(value, message) {
-    const text = String(value || '').trim();
+    const text = typeof value === 'string' ? value.trim() : '';
 
     if (!text) {
         throw new Error(message);

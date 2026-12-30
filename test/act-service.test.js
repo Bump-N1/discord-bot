@@ -237,3 +237,51 @@ describe('act service', function() {
         });
     });
 });
+
+it('FF14の編集エラーでは日時も説明も保存せず、同時刻の編集では通知済みを維持する', async () => {
+    const party = await service.createFf14Act(commonOptions({
+        partyType: 'FULL PARTY', ff14RoleSelection: 'OFF', contentName: '零式'
+    }));
+    const { saveAct } = await import('../src/services/act/act-store.js');
+    party.reminderSentAt = new Date().toISOString();
+    await saveAct(party);
+    const edit = (datetime, contentName) => service.updateActEditableFields(party.id, 'creator', {
+        datetime, details: '変更', contentName
+    });
+    expect((await edit('07/11 21:00', ' ')).ok).toBe(false);
+    expect(await service.getActById(party.id)).toEqual(party);
+    expect((await edit(party.datetimeInput, '零式')).party.reminderSentAt).toBe(party.reminderSentAt);
+    expect((await edit('07/11 21:00', '零式')).party.reminderSentAt).toBe('');
+});
+
+it('先頭の送信失敗後も後続を通知し、送信中に変更された新日時は次回通知する', async () => {
+    vi.stubEnv('ACT_REMINDER_MINUTES', '30');
+    vi.stubEnv('ACT_MONITOR_INTERVAL_MS', '60000');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+        const create = (channelId) => service.createLolAct(commonOptions({
+            mode: 'ARAM', datetime: '07/09 09:10', channelId
+        }));
+        await create('bad');
+        const second = await create('good');
+        const send = vi.fn().mockImplementationOnce(async () => {
+            await service.updateActEditableFields(second.id, 'creator', {
+                datetime: '07/09 09:20', details: '延期'
+            });
+        });
+        const { startActMonitor } = await import('../src/services/act/act-monitor.js');
+        startActMonitor({ channels: { fetch: async id => {
+            if (id === 'bad') throw new Error('offline');
+            return { isTextBased: () => true, send };
+        } } });
+        await vi.advanceTimersByTimeAsync(5000);
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        await vi.waitFor(async () => expect((await service.getActById(second.id)).datetimeInput).toBe('07/09 09:20'));
+        await vi.advanceTimersByTimeAsync(55000);
+        await vi.waitFor(async () => expect((await service.getActById(second.id)).reminderSentAt).toBeTruthy());
+        expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+        log.mockRestore();
+        vi.unstubAllEnvs();
+    }
+});

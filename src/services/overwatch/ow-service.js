@@ -648,13 +648,20 @@ function getRoleLabel(roleKey) {
 
 let heroesCache = null;
 
-async function fetchHeroes() {
+const fetchHeroes = async () => {
     if (!heroesCache) {
-        heroesCache = await overfastFetch('/heroes?locale=en-us');
+        const heroes = await overfastFetch('/heroes?locale=en-us');
+        if (!Array.isArray(heroes) || !heroes.length || !heroes.every(hero =>
+            typeof hero?.key === 'string' && hero.key && typeof hero.name === 'string' && hero.name
+        )) {
+            throw new Error('OverFast APIのヒーロー一覧を読み取れませんでした。');
+        }
+
+        heroesCache = heroes;
     }
 
     return heroesCache;
-}
+};
 
 async function findHero(heroName) {
     const heroes = await fetchHeroes();

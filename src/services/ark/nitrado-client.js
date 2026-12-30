@@ -62,15 +62,15 @@ export async function listNitradoDirectory(config, directoryPath = '') {
     return data?.data?.entries || [];
 }
 
-export async function fetchNitradoServerStatus(config) {
+export const fetchNitradoServerStatus = async (config, knownServer) => {
     const [gameServer, settingsConfig] = await Promise.all([
-        fetchNitradoGameServer(config),
+        knownServer ?? fetchNitradoGameServer(config),
         fetchOptionalNitradoSettingsConfig(config)
     ]);
     const state = await probeArkServer(gameServer);
 
     return normalizeNitradoStatus(gameServer, state, settingsConfig, config.serverName);
-}
+};
 
 export async function fetchNitradoJoinInfo(config) {
     const [gameServer, settingsConfig, files] = await Promise.all([

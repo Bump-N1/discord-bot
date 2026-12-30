@@ -15,13 +15,13 @@ export async function getArkStatus() {
     return status;
 }
 
-export async function getArkAvailability() {
-    const status = await fetchNitradoServerStatus(getArkConfig());
+export const getArkAvailability = async (gameServer) => {
+    const status = await fetchNitradoServerStatus(getArkConfig(), gameServer);
 
     assertFields(status, ['state'], '稼働状態');
 
     return status.state;
-}
+};
 
 export async function getArkJoinInfo() {
     const info = await fetchNitradoJoinInfo(getArkConfig());

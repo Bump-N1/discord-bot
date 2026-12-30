@@ -2,7 +2,12 @@ import { fetchWithTimeout } from '../../utils/http.js';
 
 const OVERFAST_BASE_URL = 'https://overfast-api.tekrop.fr';
 
-export async function overfastFetch(path) {
+const errorMessages = {
+    404: 'player not found or profile is private.',
+    429: 'rate limit exceeded.'
+};
+
+export const overfastFetch = async (path) => {
     const url = `${OVERFAST_BASE_URL}${path}`;
     const response = await fetchWithTimeout(url, {
         headers: {
@@ -10,21 +15,20 @@ export async function overfastFetch(path) {
         }
     });
 
-    if (response.status === 404) {
-        throw new Error(`OverFast API 404: player not found or profile is private.\n${url}`);
-    }
-
-    if (response.status === 429) {
-        throw new Error(`OverFast API 429: rate limit exceeded.\n${url}`);
-    }
-
     if (!response.ok) {
-        const text = await response.text();
-        throw new Error(`OverFast API error ${response.status}: ${text}\n${url}`);
+        const detail = errorMessages[response.status];
+        await response.body?.cancel().catch(() => {});
+        throw new Error(detail
+            ? `OverFast API ${response.status}: ${detail}`
+            : `OverFast API error ${response.status}`);
     }
 
-    return await response.json();
-}
+    try {
+        return await response.json();
+    } catch {
+        throw new Error('OverFast APIの応答を読み取れませんでした。');
+    }
+};
 
 export function buildOverfastPlayerId(battleTag) {
     const value = String(battleTag || '').trim();

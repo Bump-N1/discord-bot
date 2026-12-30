@@ -1,11 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getArkConfig } from './ark-config.js';
+import { getArkServiceAvailability } from './ark-monitor-availability.js';
 import {
     buildArkBackupFailureNotificationMessage,
     buildArkBackupNotificationMessage,
     createArkBackup,
-    getArkServiceAvailability,
     isArkBackupAlreadyRunningError
 } from './ark-backup-service.js';
 import { writeJsonFileAtomic } from '../../utils/json-file.js';
@@ -59,17 +59,18 @@ async function runMonitorTickInternal(client) {
         return;
     }
 
-    const state = await readMonitorState();
     let availability;
 
     try {
         availability = await getArkServiceAvailability();
     } catch (error) {
+        const state = await readMonitorState();
         await notifyFailureIfNeeded(client, state, SERVICE_STATUS_CHECK_REASON, error);
         await writeMonitorState(state);
         return;
     }
 
+    const state = await readMonitorState();
     clearFailureState(state, SERVICE_STATUS_CHECK_REASON);
 
     if (!availability.available && availability.terminal) {
@@ -87,15 +88,11 @@ async function runMonitorTickInternal(client) {
         return;
     }
 
+    let result;
     try {
-        const result = await createArkBackup({
+        result = await createArkBackup({
             reason: SCHEDULED_BACKUP_REASON
         });
-
-        state.lastBackupAt = result.createdAt;
-        state.lastBackupId = result.id;
-        clearFailureState(state, SCHEDULED_BACKUP_REASON);
-        await notifyArkChannel(client, buildArkBackupNotificationMessage(result));
     } catch (error) {
         if (isArkBackupAlreadyRunningError(error)) {
             await writeMonitorState(state);
@@ -103,9 +100,20 @@ async function runMonitorTickInternal(client) {
         }
 
         await notifyFailureIfNeeded(client, state, SCHEDULED_BACKUP_REASON, error);
+        await writeMonitorState(state);
+        return;
     }
 
+    state.lastBackupAt = result.createdAt;
+    state.lastBackupId = result.id;
+    clearFailureState(state, SCHEDULED_BACKUP_REASON);
     await writeMonitorState(state);
+
+    try {
+        await notifyArkChannel(client, buildArkBackupNotificationMessage(result));
+    } catch {
+        console.error('ARK scheduled backup notification failed.');
+    }
 }
 
 async function handleTerminalServiceState(client, state, availability, dependencies = {}) {
@@ -129,8 +137,8 @@ async function handleTerminalServiceState(client, state, availability, dependenc
 
         try {
             await notifyArkChannel(client, buildArkBackupNotificationMessage(result));
-        } catch (notificationError) {
-            console.error('ARK final backup notification failed:', notificationError);
+        } catch {
+            console.error('ARK final backup notification failed.');
         }
     } catch (error) {
         if (isArkBackupAlreadyRunningError(error)) {
@@ -141,8 +149,8 @@ async function handleTerminalServiceState(client, state, availability, dependenc
 
         try {
             await notifyArkChannel(client, buildArkBackupFailureNotificationMessage('サービス終了検知', error));
-        } catch (notificationError) {
-            console.error('ARK final backup failure notification failed:', notificationError);
+        } catch {
+            console.error('ARK final backup failure notification failed.');
         }
     }
 }
@@ -245,10 +253,11 @@ async function writeMonitorState(state) {
 }
 
 function logMonitorError(error) {
-    console.error('ARK backup monitor failed:', error);
+    console.error('ARK backup monitor failed:', error?.status ?? error?.code ?? error?.name);
 }
 
 export const __testables = {
+    runMonitorTick,
     buildFailureSignature,
     canRunArkBackupMonitor,
     clearFailureState,

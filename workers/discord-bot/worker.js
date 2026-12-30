@@ -141,7 +141,7 @@ const SOURCES = [
     {
         game: 'PoE2',
         displayName: 'PoE2パッチノート',
-        url: 'https://jp.pathofexile.com/forum/view-forum/2294',
+        url: 'https://pathofexile2.com/internal-api/community/posts?limit=30&offset=0&sort=new&tags%5B%5D=patch-notes',
         forceFreshFetch: true,
         webhookEnvName: 'DISCORD_WEBHOOK_URL_POE2',
         parser: parsePoe2PatchNotes,
@@ -1033,46 +1033,22 @@ function formatOverwatchJapaneseDate(dateValue) {
     return `${year}年${month}月${day}日`;
 }
 
-async function parsePoe2PatchNotes(html, baseUrl, _game, source) {
-    const links = extractLinks(html, baseUrl);
-    const maxItems = source && source.maxItems ? source.maxItems : 1;
-    const patchLinks = links
-        .map(function(link) {
-            const title = cleanupText(link.label);
-            const version = extractVersion(title);
+async function parsePoe2PatchNotes(text, baseUrl, _game, source) {
+    const { data } = JSON.parse(text) ?? {};
+    if (!Array.isArray(data)) return [];
 
-            return {
-                title: title,
-                version: version,
-                url: link.url
-            };
-        })
-        .filter(function(link) {
-            return link.url.includes('/forum/view-thread/')
-                && link.version
-                && (
-                    link.title.includes('パッチノート')
-                    || link.title.includes('コンテンツアップデート')
-                    || /ホットフィックス|hotfix/i.test(link.title)
-                );
-        })
-        .slice(0, maxItems);
-
-    if (patchLinks.length === 0) {
-        return null;
-    }
-
-    return patchLinks.map(function(link) {
-        return {
-            id: link.url,
-            title: link.title || 'Path of Exile 2 パッチノート更新',
-            description: '',
-            date: '',
-            url: link.url,
-            imageUrl: ''
-        };
-    });
+    return uniquePatchNotes(data
+        .filter(post => post?.type === 'patch_notes' && post.locale === 'ja_JP'
+            && Number.isSafeInteger(post.id) && post.id > 0
+            && typeof post.title === 'string' && post.title.trim()
+            && Number.isFinite(Date.parse(post.createTime)))
+        .sort((a, b) => Date.parse(b.createTime) - Date.parse(a.createTime) || b.id - a.id)
+        .map(post => {
+            const url = new URL('/jp/community/post/' + post.id, baseUrl).href;
+            return { id: url, title: cleanupText(post.title), description: '', date: '', url, imageUrl: '' };
+        })).slice(0, source?.maxItems ?? 30);
 }
+
 async function parseFf14PatchNotes(html, baseUrl, _game, source) {
     const links = extractLinks(html, baseUrl);
     const maxItems = source && source.maxItems ? source.maxItems : 1;
@@ -1727,29 +1703,34 @@ async function postToDiscord(webhookUrl, game, patchNote) {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify(payload)
-            }, DISCORD_POST_TIMEOUT_MILLISECONDS);
+            }, DISCORD_POST_TIMEOUT_MILLISECONDS, async result => {
+                if (result.status === 429) {
+                    return { status: 429, retryAfter: extractDiscordRetryAfter(await result.text()) };
+                }
+                await result.body?.cancel?.().catch(() => {});
+                return result;
+            });
         } catch (error) {
             if (retryCount < 2) {
                 await sleep(FETCH_RETRY_WAIT_MILLISECONDS);
                 continue;
             }
 
-            throw new Error(`Discord post failed: ${error.message}`);
+            throw new Error('Discord post failed: transport error');
         }
 
         if (response.ok) {
             return;
         }
 
-        const responseText = await response.text();
-
         if (response.status === 429) {
-            const retryAfter = extractDiscordRetryAfter(responseText);
+            const { retryAfter } = response;
+            if (retryCount === 2 || !Number.isFinite(retryAfter) || retryAfter > 10000) break;
             await sleep(retryAfter + 500);
             continue;
         }
 
-        throw new Error(`Discord post failed ${response.status}: ${responseText}`);
+        throw new Error(`Discord post failed ${response.status}`);
     }
 
     throw new Error('Discord post failed 429: retry limit exceeded');
@@ -1771,22 +1752,12 @@ async function fetchText(url, options = {}) {
                     'Pragma': 'no-cache'
                 },
                 cache: options.forceFreshFetch === true ? 'no-store' : undefined
-            }, timeoutMilliseconds);
-
-            if (response.ok) {
-                return await response.text();
-            }
-
-            if (response.body && typeof response.body.cancel === 'function') {
-                await response.body.cancel().catch(function() {});
-            }
-
-            if (retryCount < attempts - 1) {
-                await sleep(retryWaitMilliseconds);
-                continue;
-            }
-
-            throw new Error(`fetch failed: ${response.status} ${url}`);
+            }, timeoutMilliseconds, async result => {
+                if (result.ok) return result.text();
+                await result.body?.cancel?.().catch(() => {});
+                throw new Error(`fetch failed: ${result.status} ${url}`);
+            });
+            return response;
         } catch (error) {
             if (retryCount < attempts - 1) {
                 await sleep(retryWaitMilliseconds);
@@ -1805,17 +1776,18 @@ async function fetchText(url, options = {}) {
 }
 
 
-async function fetchWithTimeout(url, options, timeoutMilliseconds) {
+const fetchWithTimeout = async (url, options, timeoutMilliseconds, consume) => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(function() {
+    const timeoutId = setTimeout(() => {
         controller.abort();
     }, timeoutMilliseconds);
 
     try {
-        return await fetch(url, {
+        const response = await fetch(url, {
             ...options,
             signal: controller.signal
         });
+        return await consume(response);
     } catch (error) {
         if (error && error.name === 'AbortError') {
             throw new Error(`timeout after ${timeoutMilliseconds}ms`);
@@ -1825,7 +1797,7 @@ async function fetchWithTimeout(url, options, timeoutMilliseconds) {
     } finally {
         clearTimeout(timeoutId);
     }
-}
+};
 
 function extractLinks(html, baseUrl) {
     const links = [];
@@ -2345,16 +2317,6 @@ function convertGenshinDateToNumber(dateText) {
     }
 
     return timestamp;
-}
-
-function extractVersion(text) {
-    const match = String(text || '').match(/\d+(?:\.\d+)+[a-z]?/i);
-
-    if (!match) {
-        return '';
-    }
-
-    return match[0];
 }
 
 function compareDottedVersionDesc(versionA, versionB) {
