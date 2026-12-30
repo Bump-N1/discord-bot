@@ -1,6 +1,11 @@
 import { MessageFlags } from 'discord.js';
 
-export async function replyInteractionError(interaction) {
+export const replyInteractionError = async interaction => {
+    if (interaction.isAutocomplete?.()) {
+        if (!interaction.responded) await interaction.respond([]);
+        return;
+    }
+
     const content = '処理に失敗しました。時間をおいてもう一度お試しください。';
 
     if (interaction.deferred || interaction.replied) {
@@ -26,4 +31,4 @@ export async function replyInteractionError(interaction) {
             flags: MessageFlags.Ephemeral
         });
     }
-}
+};

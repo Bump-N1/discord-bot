@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getArkConfig } from './ark-config.js';
+import { checkArkMonitorAvailability } from './ark-monitor-availability.js';
 import { getArkAvailability } from './ark-service.js';
 import { writeJsonFileAtomic } from '../../utils/json-file.js';
 
@@ -51,8 +52,13 @@ async function runMonitorTickInternal(client) {
         return;
     }
 
+    const availability = await checkArkMonitorAvailability();
+    if (availability.terminal) {
+        return;
+    }
+
     const state = await readMonitorState();
-    const currentState = getNotifiableState(await getArkAvailability());
+    const currentState = getNotifiableState(await getArkAvailability(availability.gameServer));
 
     if (!currentState) {
         return;
@@ -141,9 +147,10 @@ async function writeMonitorState(state) {
 }
 
 function logMonitorError(error) {
-    console.error('ARK status monitor failed:', error);
+    console.error('ARK status monitor failed:', error?.status ?? error?.code ?? error?.name);
 }
 
 export const __testables = {
+    runMonitorTick,
     getNotifiableState
 };

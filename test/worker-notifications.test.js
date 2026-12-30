@@ -137,33 +137,17 @@ function createOverwatchStructuredPatchFixture() {
     };
 }
 
-function createPoe2ForumFixture(kinds) {
+const createPoe2Fixture = (kinds = ['ホットフィックス', 'パッチノート']) => {
     const source = getSourceForParser(__testables.parsePoe2PatchNotes);
-    const date = createFixtureDate();
-    const version = [
-        date.getUTCFullYear(),
-        date.getUTCMonth() + 1,
-        date.getUTCDate()
-    ].join('.');
-    const notificationKinds = kinds || ['ホットフィックス', 'パッチノート'];
-    const expectedNotes = notificationKinds.map(function(kind, index) {
-        const articleId = `${date.getTime()}-${index}`;
-        const url = new URL(`/forum/view-thread/${articleId}`, source.url).href;
-
-        return {
-            title: `fixture ${version} ${kind}`,
-            url: url
-        };
-    });
-
-    return {
-        source: source,
-        html: expectedNotes.map(function(note) {
-            return `<a href="${new URL(note.url).pathname}">${note.title}</a>`;
-        }).join(''),
-        expectedNotes: expectedNotes
-    };
-}
+    const data = kinds.map((kind, index) => ({
+        type: 'patch_notes', locale: 'ja_JP', id: 500 - index, title: '1.2.3 ' + kind,
+        createTime: offsetFixtureDate(createFixtureDate(), -index).toISOString()
+    }));
+    const expectedNotes = data.map(post => ({
+        title: post.title, url: 'https://pathofexile2.com/jp/community/post/' + post.id
+    }));
+    return { source, data, text: JSON.stringify({ data }), expectedNotes };
+};
 
 function createGenshinArticleFixture(source, externalUrl) {
     const date = createFixtureDate();
@@ -289,8 +273,8 @@ describe('patch note Worker', function() {
         }
     });
 
-    it('PoE2はフォーラム一覧のCDNキャッシュを回避して最新記事を拾う', async function() {
-        const fixture = createPoe2ForumFixture(['コンテンツアップデート']);
+    it('PoE2はコミュニティ一覧のCDNキャッシュを回避して最新記事を拾う', async function() {
+        const fixture = createPoe2Fixture(['コンテンツアップデート']);
         const requests = [];
 
         vi.stubGlobal('fetch', async function(url, options) {
@@ -302,7 +286,7 @@ describe('patch note Worker', function() {
             return {
                 ok: true,
                 text: async function() {
-                    return fixture.html;
+                    return fixture.text;
                 }
             };
         });
@@ -317,8 +301,27 @@ describe('patch note Worker', function() {
         })]);
         expect(requests).toHaveLength(1 + (fixture.source.supplementalUrls || []).length);
         expect(requests[0].url).toBe(fixture.source.url);
+        expect(new URL(fixture.source.url).searchParams.get('tags[]')).toBe('patch-notes');
         expect(requests[0].options.cache).toBe('no-store');
         expect(requests[0].options.cf).toBeUndefined();
+    });
+
+    it('ヘッダー受信後に本文が止まっても取得を打ち切る', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('fetch', async (_, { signal }) => ({
+                ok: true,
+                text: () => new Promise((_, reject) => {
+                    signal.addEventListener('abort', () => reject(signal.reason));
+                })
+            }));
+            const source = { ...__testables.SOURCES[0], fetchAttempts: 1 };
+            const check = expect(__testables.fetchSourceText(source)).rejects.toThrow('timeout after 10000ms');
+            await vi.advanceTimersByTimeAsync(10000);
+            await check;
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('全通知元の一覧取得でCDNキャッシュを回避する', async function() {
@@ -662,7 +665,7 @@ describe('patch note Worker', function() {
             'www.leagueoflegends.com',
             'teamfighttactics.leagueoflegends.com',
             'overwatch.blizzard.com',
-            'jp.pathofexile.com',
+            'pathofexile2.com',
             'sg-public-api-static.hoyoverse.com',
             'genshin.hoyoverse.com'
         ]);
@@ -939,10 +942,10 @@ describe('patch note Worker', function() {
         })]);
     });
 
-    it('PoE2は公式フォーラムのホットフィックスも通知対象にする', async function() {
-        const fixture = createPoe2ForumFixture();
+    it('PoE2は公式コミュニティのホットフィックスも通知対象にする', async function() {
+        const fixture = createPoe2Fixture();
         const result = await __testables.parsePoe2PatchNotes(
-            fixture.html,
+            fixture.text,
             fixture.source.url,
             fixture.source.game,
             fixture.source
@@ -954,6 +957,45 @@ describe('patch note Worker', function() {
                 url: item.url
             };
         })).toEqual(fixture.expectedNotes);
+    });
+
+    it('PoE2は旧一覧から最新1件だけ移行し、固定記事・重複・別言語・失敗復旧を処理する', async () => {
+        const { source, data } = createPoe2Fixture();
+        const values = new Map([['source-state:PoE2', JSON.stringify({
+            schemaVersion: 1, initialized: true, observedIds: ['id:https://jp.pathofexile.com/forum/view-thread/1']
+        })]]);
+        const env = {
+            [source.webhookEnvName]: 'https://discord.test/poe2',
+            PATCHNOTE_KV: {
+                get: async key => values.get(key),
+                put: async (key, value) => values.set(key, value),
+                delete: async key => values.delete(key)
+            }
+        };
+        const posts = [];
+        let failure = false;
+        const newer = { ...data[0], id: 901, createTime: offsetFixtureDate(createFixtureDate(), 1).toISOString() };
+        const entries = [data[1], data[0], data[0], null, { ...newer, type: 'text' }, { ...newer, locale: 'en_US' }];
+        vi.stubGlobal('fetch', async (url, options) => {
+            if (String(url) === source.url) return Response.json({ data: entries });
+            expect(String(url)).toBe(env[source.webhookEnvName]);
+            posts.push(JSON.parse(options.body).embeds[0].url);
+            return new Response(failure ? 'synthetic-private-value' : null, { status: failure ? 500 : 204 });
+        });
+        const check = async () => (await __testables.runPatchNoteChecks(env)).find(r => r.game === source.game);
+        expect((await check()).status).toBe('posted');
+        expect((await check()).status).toBe('no_update');
+        entries.push(newer);
+        failure = true;
+        const failed = await check();
+        expect(failed.status).toBe('post_failed_retry_pending');
+        expect(failed.message).not.toContain('synthetic-private-value');
+        failure = false;
+        expect((await check()).status).toBe('posted');
+        expect((await check()).status).toBe('no_update');
+        expect(posts.map(url => new URL(url).pathname)).toEqual([
+            '/jp/community/post/500', '/jp/community/post/901', '/jp/community/post/901'
+        ]);
     });
 
     it('Discord送信失敗は監視Webhookへ一度だけ知らせ、成功後の再発は再通知する', async function() {

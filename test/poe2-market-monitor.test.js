@@ -3,6 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../src/services/poe2/poe2-market-client.js', () => ({
+    fetchPoe2MarketSnapshot: vi.fn()
+}));
+vi.mock('../src/formatters/poe2-market-image.js', () => ({
+    buildPoe2MarketImage: vi.fn()
+}));
+
 let originalCwd;
 let tempDir;
 let store;
@@ -24,6 +31,83 @@ afterEach(async function() {
         force: true
     });
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+});
+
+describe('PoE2 market monitor tick', () => {
+    const subscribe = async (id, product) => {
+        await store.savePoe2MarketSettings(id, [{ id: product, label: product }], 'user');
+        await store.savePoe2MarketSubscription({ guildId: id, channelId: id, lastPostedChangeId: 'old' });
+    };
+
+    const setup = async () => {
+        const { fetchPoe2MarketSnapshot } = await import('../src/services/poe2/poe2-market-client.js');
+        const { buildPoe2MarketImage } = await import('../src/formatters/poe2-market-image.js');
+        fetchPoe2MarketSnapshot.mockResolvedValue({ changeId: 'new' });
+        buildPoe2MarketImage.mockResolvedValue(Buffer.from('image'));
+        const send = vi.fn();
+        const channel = { isTextBased: () => true, send };
+        const client = { channels: { fetch: vi.fn().mockResolvedValue(channel) } };
+        return { client, channel, send, fetchPoe2MarketSnapshot, buildPoe2MarketImage };
+    };
+
+    it.each(['fetch', 'render'])('%s 失敗時も別グループに投稿し、次回は失敗分だけ再送する', async stage => {
+        const { client, send, fetchPoe2MarketSnapshot, buildPoe2MarketImage } = await setup();
+        await subscribe('a', 'exalted');
+        await subscribe('b', 'divine');
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const failing = stage === 'fetch' ? fetchPoe2MarketSnapshot : buildPoe2MarketImage;
+        failing.mockRejectedValueOnce(new Error('private-test-value'));
+
+        await monitor.__testables.runPoe2MarketMonitorTick(client);
+        expect(client.channels.fetch).toHaveBeenCalledExactlyOnceWith('b');
+        expect((await store.getPoe2MarketSubscription('a')).lastPostedChangeId).toBe('old');
+        expect((await store.getPoe2MarketSubscription('b')).lastPostedChangeId).toBe('new');
+        expect(log).toHaveBeenCalledOnce();
+        expect(log.mock.calls.flat().join(' ')).not.toContain('private-test-value');
+
+        await monitor.__testables.runPoe2MarketMonitorTick(client);
+        expect(client.channels.fetch).toHaveBeenLastCalledWith('a');
+        expect(send).toHaveBeenCalledTimes(2);
+        expect((await store.getPoe2MarketSubscription('a')).lastPostedChangeId).toBe('new');
+    });
+
+    it('送信中に停止・再登録された購読を古い送信結果で上書きしない', async () => {
+        const { client, send } = await setup();
+        await subscribe('a', 'divine');
+        const replacement = {
+            channelId: 'a', guildId: 'a', enabledAt: new Date().toISOString(), lastPostedChangeId: 'replacement'
+        };
+        send.mockImplementationOnce(async () => {
+            await store.removePoe2MarketSubscription('a');
+            await store.savePoe2MarketSubscription(replacement);
+        });
+
+        await monitor.__testables.runPoe2MarketMonitorTick(client);
+        expect(send).toHaveBeenCalledOnce();
+        expect(await store.getPoe2MarketSubscription('a')).toEqual(replacement);
+    });
+
+    it('送信直前のコマンド停止と設定編集を反映し、同じグループの別チャンネルは投稿する', async () => {
+        const { client, channel, send } = await setup();
+        const { handlePoe2MarketCommand } = await import('../src/commands/poe2.js');
+        for (const id of ['a', 'b', 'c']) {
+            await subscribe(id, 'divine');
+        }
+        const editReply = vi.fn();
+        client.channels.fetch.mockImplementationOnce(async () => {
+            await handlePoe2MarketCommand({ channelId: 'a', guildId: 'a', deferReply: vi.fn(), editReply });
+            await store.savePoe2MarketSettings('b', [], 'user');
+            return channel;
+        });
+        await monitor.__testables.runPoe2MarketMonitorTick(client);
+        expect(editReply).toHaveBeenCalledWith({ content: expect.stringContaining('停止') });
+        expect(send).toHaveBeenCalledOnce();
+        expect(await store.getPoe2MarketSubscription('a')).toBeNull();
+        expect((await store.getPoe2MarketSubscription('b')).lastPostedChangeId).toBe('old');
+        expect((await store.getPoe2MarketSubscription('c')).lastPostedChangeId).toBe('new');
+    });
 });
 
 describe('PoE2 market monitor helpers', function() {

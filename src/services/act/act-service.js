@@ -458,13 +458,6 @@ export async function updateActEditableFields(partyId, userId, fields) {
             return buildFailure(error.message, party);
         }
 
-        party.datetime = parsedDateTime.displayText;
-        party.datetimeInput = parsedDateTime.inputText;
-        party.scheduledAt = parsedDateTime.scheduledAt;
-        party.reminderSentAt = '';
-        party.autoClosedAt = '';
-        party.details = details;
-
         if (party.game === 'ff14') {
             const contentName = normalizeRequiredText(fields.contentName);
 
@@ -475,6 +468,15 @@ export async function updateActEditableFields(partyId, userId, fields) {
             party.contentName = contentName;
             party.mode = contentName;
         }
+
+        if (party.scheduledAt !== parsedDateTime.scheduledAt) {
+            party.reminderSentAt = '';
+        }
+        party.datetime = parsedDateTime.displayText;
+        party.datetimeInput = parsedDateTime.inputText;
+        party.scheduledAt = parsedDateTime.scheduledAt;
+        party.autoClosedAt = '';
+        party.details = details;
 
         party.updatedAt = new Date().toISOString();
 
@@ -493,7 +495,7 @@ async function updateExistingParty(partyId, updater) {
 }
 
 function normalizeRequiredText(value) {
-    return String(value || '').trim();
+    return typeof value === 'string' ? value.trim() : '';
 }
 
 function canReopenParty(party) {

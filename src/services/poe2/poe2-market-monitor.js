@@ -5,6 +5,7 @@ import { fetchPoe2MarketSnapshot } from './poe2-market-client.js';
 import {
     getAllPoe2MarketSubscriptions,
     getPoe2MarketSettings,
+    isPoe2MarketPostCurrent,
     markPoe2MarketPosted
 } from './poe2-market-store.js';
 
@@ -78,34 +79,39 @@ async function runPoe2MarketMonitorTick(client) {
                 continue;
             }
 
-            const snapshot = await fetchPoe2MarketSnapshot(group.settings.selectedProducts, new Date(), {
-                realm: group.settings.realm
-            });
-            const targets = dueSubscriptions.filter(function(subscription) {
-                return subscription.lastPostedChangeId !== snapshot.changeId;
-            });
-
-            if (targets.length === 0) {
-                continue;
-            }
-
-            const image = await buildPoe2MarketImage(snapshot, {
-                userAgent: config.userAgent
-            });
-
-            for (const subscription of targets) {
-                try {
-                    await sendSnapshotImage(client, subscription.channelId, image);
-                    await markPoe2MarketPosted(subscription.channelId, snapshot.changeId);
-                } catch (error) {
-                    console.error(`PoE2 market post failed for channel ${subscription.channelId}:`, error);
-                }
+            try {
+                await postMarketGroup(group.settings, dueSubscriptions, client, config);
+            } catch {
+                console.error(`PoE2 market image preparation failed for realm ${group.settings.realm}.`);
             }
         }
     } finally {
         monitorRunning = false;
     }
 }
+
+const postMarketGroup = async (settings, subscriptions, client, config) => {
+    const snapshot = await fetchPoe2MarketSnapshot(settings.selectedProducts, new Date(), {
+        realm: settings.realm
+    });
+    const targets = subscriptions.filter(subscription => subscription.lastPostedChangeId !== snapshot.changeId);
+    if (targets.length === 0) {
+        return;
+    }
+
+    const image = await buildPoe2MarketImage(snapshot, { userAgent: config.userAgent });
+    for (const subscription of targets) {
+        try {
+            const sent = await sendSnapshotImage(client, subscription.channelId, image,
+                () => isPoe2MarketPostCurrent(subscription, settings));
+            if (sent) {
+                await markPoe2MarketPosted(subscription.channelId, snapshot.changeId, subscription);
+            }
+        } catch {
+            console.error(`PoE2 market post failed for realm ${settings.realm}.`);
+        }
+    }
+};
 
 async function buildSubscriptionGroups(subscriptions) {
     const groups = new Map();
@@ -144,11 +150,15 @@ function isPostDue(subscription, postIntervalHours) {
     return Date.now() - lastPostedAt >= postIntervalHours * 60 * 60 * 1000;
 }
 
-async function sendSnapshotImage(client, channelId, image) {
+const sendSnapshotImage = async (client, channelId, image, canSend) => {
     const channel = await client.channels.fetch(channelId);
 
     if (!channel?.isTextBased?.()) {
         throw new Error('PoE2 market subscription channel is not a text channel.');
+    }
+
+    if (canSend && !await canSend()) {
+        return false;
     }
 
     await channel.send({
@@ -158,13 +168,15 @@ async function sendSnapshotImage(client, channelId, image) {
             })
         ]
     });
-}
+    return true;
+};
 
 function logMonitorError(error) {
     console.error('PoE2 market monitor failed:', error);
 }
 
 export const __testables = {
+    runPoe2MarketMonitorTick,
     sendSnapshotImage,
     buildSubscriptionGroups,
     isPostDue

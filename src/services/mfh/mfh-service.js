@@ -219,34 +219,34 @@ function refreshMfhIndex() {
     return indexRefreshPromise;
 }
 
-async function loadMfhIndex() {
+const loadMfhIndex = async () => {
     const results = await Promise.allSettled(MFH_SOURCES.map(fetchMfhSourceEntries));
-    const entries = results
-        .flatMap(function(result) {
-            return result.status === 'fulfilled' ? result.value : [];
-        })
-        .sort(compareEntries);
+    const categories = results.map(result => result.status === 'fulfilled' ? result.value : []);
 
-    if (entries.length === 0) {
-        const failures = results
-            .filter(function(result) {
-                return result.status === 'rejected';
-            })
-            .map(function(result) {
-                return result.reason?.message || String(result.reason);
-            });
-
+    if (!categories.some(entries => entries.length > 0)) {
+        const failures = results.map((result, index) => {
+            const reason = result.status === 'fulfilled' ? 'empty' : result.reason?.status || 'failed';
+            return `${MFH_SOURCES[index].key}: ${reason}`;
+        });
         throw new Error(`MFH data could not be loaded. ${failures.join(' / ')}`);
     }
 
+    const entries = categories.flatMap((fresh, index) => {
+        if (fresh.length || !cachedIndex) {
+            return fresh;
+        }
+
+        return cachedIndex.entries.filter(entry => entry.category === MFH_SOURCES[index].key);
+    });
+
     cachedIndex = {
-        entries: entries,
+        entries: entries.sort(compareEntries),
         fetchedAt: new Date().toISOString(),
         expiresAt: Date.now() + CACHE_TTL_MS
     };
 
     return cachedIndex;
-}
+};
 
 async function fetchMfhSourceEntries(source) {
     const url = new URL(source.path, MFH_ROOT).toString();
@@ -271,7 +271,9 @@ async function fetchMfhText(url) {
         });
 
         if (!response.ok) {
-            throw new Error(`MFH request failed (${response.status})`);
+            const error = new Error(`MFH request failed (${response.status})`);
+            error.status = response.status;
+            throw error;
         }
 
         return await response.text();

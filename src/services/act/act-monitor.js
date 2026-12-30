@@ -1,11 +1,11 @@
-﻿import { buildActMessage } from '../../formatters/act-message.js';
+﻿import { updateActDiscordMessage } from './act-discord.js';
 import {
     ACT_STATUS_CLOSED,
     ACT_STATUS_OPEN,
     getMultipleSlotParticipants,
     getActDefinition
 } from './act-definitions.js';
-import { getAllActs, updateAct } from './act-store.js';
+import { getAct, getAllActs, updateAct } from './act-store.js';
 
 const DEFAULT_REMINDER_MINUTES = 30;
 const DEFAULT_AUTO_CLOSE_AFTER_MINUTES = 0;
@@ -42,7 +42,11 @@ async function runActMonitorTick(client, config) {
         const parties = await getAllActs();
 
         for (const party of parties) {
-            await processAct(client, party, config);
+            try {
+                await processAct(client, party, config);
+            } catch (error) {
+                logActMonitorError(error);
+            }
         }
     } finally {
         monitorRunning = false;
@@ -67,7 +71,7 @@ async function processAct(client, party, config) {
     }
 
     if (shouldAutoClose(scheduledTime, now, config)) {
-        await autoCloseAct(client, party.id);
+        await autoCloseAct(client, party.id, config);
     }
 }
 
@@ -83,10 +87,12 @@ function shouldAutoClose(scheduledTime, now, config) {
     return now >= scheduledTime + config.autoCloseAfterMs;
 }
 
-async function sendActReminder(client, party, config) {
-    const channel = await fetchTextChannel(client, party.channelId);
+const sendActReminder = async (client, snapshot, config) => {
+    const channel = await fetchTextChannel(client, snapshot.channelId);
+    const party = await getAct(snapshot.id);
 
-    if (!channel) {
+    if (!channel || party?.status !== ACT_STATUS_OPEN || party.scheduledAt !== snapshot.scheduledAt
+        || !shouldSendReminder(party, Date.parse(party.scheduledAt), Date.now(), config)) {
         return;
     }
 
@@ -99,8 +105,9 @@ async function sendActReminder(client, party, config) {
     });
 
     const sentAt = new Date().toISOString();
-    await updateAct(party.id, function(currentParty) {
-        if (!currentParty || currentParty.status !== ACT_STATUS_OPEN || currentParty.reminderSentAt) {
+    await updateAct(party.id, currentParty => {
+        if (!currentParty || currentParty.status !== ACT_STATUS_OPEN || currentParty.reminderSentAt
+            || currentParty.scheduledAt !== party.scheduledAt) {
             return {
                 party: null
             };
@@ -113,11 +120,11 @@ async function sendActReminder(client, party, config) {
             party: currentParty
         };
     });
-}
+};
 
-async function autoCloseAct(client, partyId) {
+const autoCloseAct = async (client, partyId, config) => {
     const closedAt = new Date().toISOString();
-    const result = await updateAct(partyId, function(party) {
+    const result = await updateAct(partyId, party => {
         if (!party || party.status !== ACT_STATUS_OPEN) {
             return {
                 party: null,
@@ -127,7 +134,7 @@ async function autoCloseAct(client, partyId) {
 
         const scheduledTime = Date.parse(party.scheduledAt || '');
 
-        if (Number.isNaN(scheduledTime) || Date.now() < scheduledTime) {
+        if (Number.isNaN(scheduledTime) || !shouldAutoClose(scheduledTime, Date.now(), config)) {
             return {
                 party: null,
                 autoClosed: false
@@ -149,24 +156,9 @@ async function autoCloseAct(client, partyId) {
         return;
     }
 
-    await editActMessage(client, result.party);
+    await updateActDiscordMessage(client, partyId).catch(logActMonitorError);
     await sendActAutoCloseMessage(client, result.party);
-}
-
-async function editActMessage(client, party) {
-    if (!party.channelId || !party.messageId) {
-        return;
-    }
-
-    const channel = await fetchTextChannel(client, party.channelId);
-
-    if (!channel?.messages?.fetch) {
-        return;
-    }
-
-    const message = await channel.messages.fetch(party.messageId);
-    await message.edit(await buildActMessage(party, message.guild));
-}
+};
 
 async function sendActAutoCloseMessage(client, party) {
     const channel = await fetchTextChannel(client, party.channelId);
@@ -290,5 +282,5 @@ function getEnvNumber(name, fallback) {
 }
 
 function logActMonitorError(error) {
-    console.error('Act monitor failed:', error);
+    console.error('Act monitor failed:', error?.code || error?.name || 'unknown');
 }

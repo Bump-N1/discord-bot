@@ -6,9 +6,7 @@ import {
     deleteNitradoPath,
     downloadNitradoFileBuffer,
     fetchNitradoFileServerBookmarks,
-    fetchNitradoGameServer,
     fetchNitradoServerConfig,
-    isTerminalNitradoServiceError,
     listNitradoDirectory,
     restartNitradoServer,
     startNitradoServer,
@@ -25,16 +23,6 @@ const TARGET_RELATIVE_ROOTS = [
     'ShooterGame/Saved/Config/WindowsServer',
     'ShooterGame/Saved/SavedArks'
 ];
-const TERMINAL_SERVICE_STATUSES = new Set([
-    'cancelled',
-    'canceled',
-    'deleted',
-    'expired',
-    'inactive',
-    'suspended',
-    'terminated'
-]);
-
 export async function createArkBackup(options = {}) {
     const backup = await startArkBackup(options);
 
@@ -203,34 +191,6 @@ export async function restoreArkBackup(backupId, options = {}) {
         deletedBytes: deleted.bytes,
         reboot: reboot
     };
-}
-
-export async function getArkServiceAvailability() {
-    const config = getArkConfig();
-
-    try {
-        const gameServer = await fetchNitradoGameServer(config);
-        const status = String(gameServer?.status || '').toLowerCase();
-        const terminal = TERMINAL_SERVICE_STATUSES.has(status);
-
-        return {
-            available: !terminal,
-            terminal: terminal,
-            status: status || 'unknown',
-            reason: terminal ? `service status is ${status}` : ''
-        };
-    } catch (error) {
-        if (isTerminalNitradoServiceError(error)) {
-            return {
-                available: false,
-                terminal: true,
-                status: String(error.status || 'unavailable'),
-                reason: error.message
-            };
-        }
-
-        throw error;
-    }
 }
 
 export function buildArkBackupNotificationMessage(result) {

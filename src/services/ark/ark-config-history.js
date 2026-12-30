@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { checkArkMonitorAvailability } from './ark-monitor-availability.js';
 import { getArkConfig } from './ark-config.js';
 import { fetchNitradoRestartSchedule, fetchNitradoSettings } from './nitrado-client.js';
 import { writeJsonFileAtomic } from '../../utils/json-file.js';
@@ -37,11 +38,18 @@ export function startArkConfigHistoryMonitor() {
     }
 
     monitorStarted = true;
-    refreshArkConfigHistory().catch(logHistoryError);
-    setInterval(function() {
-        refreshArkConfigHistory().catch(logHistoryError);
-    }, config.configHistoryPollMs);
+    const tick = () => runHistoryTick().catch(logHistoryError);
+    tick();
+    setInterval(tick, config.configHistoryPollMs);
 }
+
+const runHistoryTick = async () => {
+    if ((await checkArkMonitorAvailability()).available) {
+        await refreshArkConfigHistory();
+    }
+};
+
+export const __testables = { runHistoryTick };
 
 export async function refreshArkConfigHistory() {
     const pendingRefresh = refreshQueue.then(refreshHistory);
@@ -148,5 +156,5 @@ async function writeHistory(history) {
 }
 
 function logHistoryError(error) {
-    console.error('ARK config history monitor failed:', error);
+    console.error('ARK config history monitor failed:', error?.status ?? error?.code ?? error?.name);
 }
