@@ -1,6 +1,7 @@
 import {
     applyMfhLocalEntry,
     getMfhCategoryLabel,
+    getMfhLocalCatalogue,
     localizeMfhFieldLabel,
     localizeMfhTags,
     localizeMfhValue,
@@ -112,6 +113,8 @@ export async function getMfhEntryDetail(name) {
         throw new Error('MFH entry was not found.');
     }
 
+    if (!entry.url) return entry;
+
     try {
         const html = await fetchMfhText(entry.url);
         const detail = parseMfhDetailPage(html);
@@ -219,11 +222,31 @@ function refreshMfhIndex() {
     return indexRefreshPromise;
 }
 
+const localCategories = new Map([
+    ['ItemWeapon', 'weapons'], ['ItemArmor', 'armor'], ['ItemAffixGem', 'gems'],
+    ['ItemCommon', 'items'], ['Talent', 'talents'], ['TalentTree', 'talents'],
+    ['Skill', 'skills'], ['AffixSkill', 'skills'], ['AppearanceSkill', 'skills'], ['DerivedSkill', 'skills']
+]);
+
+const buildLocalCatalogue = () => getMfhLocalCatalogue().flatMap(entry => {
+    const category = localCategories.get(entry.id.split(':')[0]);
+    if (!category) return [];
+    const categoryLabel = getMfhCategoryLabel(category);
+    return [{
+        ...entry, category, categoryLabel, name: entry.sourceName,
+        localizedName: entry.name, displayName: entry.name || entry.sourceName,
+        localizedTags: localizeMfhTags(entry.tags), cells: {},
+        searchText: [entry.description, entry.subName, entry.usage, categoryLabel].join(' ')
+    }];
+});
+
 const loadMfhIndex = async () => {
     const results = await Promise.allSettled(MFH_SOURCES.map(fetchMfhSourceEntries));
     const categories = results.map(result => result.status === 'fulfilled' ? result.value : []);
 
-    if (!categories.some(entries => entries.length > 0)) {
+    const local = !cachedIndex && categories.some(entries => !entries.length) ? buildLocalCatalogue() : [];
+    if (!categories.some(entries => entries.length > 0) && !local.length) {
+        if (cachedIndex) cachedIndex.expiresAt = Date.now() + CACHE_TTL_MS;
         const failures = results.map((result, index) => {
             const reason = result.status === 'fulfilled' ? 'empty' : result.reason?.status || 'failed';
             return `${MFH_SOURCES[index].key}: ${reason}`;
@@ -232,11 +255,11 @@ const loadMfhIndex = async () => {
     }
 
     const entries = categories.flatMap((fresh, index) => {
-        if (fresh.length || !cachedIndex) {
+        if (fresh.length) {
             return fresh;
         }
 
-        return cachedIndex.entries.filter(entry => entry.category === MFH_SOURCES[index].key);
+        return (cachedIndex?.entries ?? local).filter(entry => entry.category === MFH_SOURCES[index].key);
     });
 
     cachedIndex = {

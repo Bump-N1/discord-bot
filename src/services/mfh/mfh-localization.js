@@ -172,6 +172,13 @@ export function localizeMfhTags(tags) {
         .filter(Boolean);
 }
 
+export const getMfhLocalCatalogue = () => {
+    const { entriesByKey } = loadMfhLocalData();
+    return [...entriesByKey].filter(([key, entry]) =>
+        entry.sourceName && entry.id && normalizeMfhLookupText(entry.id) === key
+    ).map(([, entry]) => entry);
+};
+
 export function hasMfhLocalDictionary() {
     return loadMfhLocalData().entriesByKey.size > 0;
 }
