@@ -1,7 +1,31 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { getMfhIndex, searchMfhEntries } from '../src/services/mfh/mfh-service.js';
+import { handleMfhItemCommand, handleMfhSearchCommand } from '../src/commands/mfh.js';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('起動時に全件410でも6カテゴリを検索でき、詳細には切れたリンクを表示しない', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 410 }));
+    vi.stubGlobal('fetch', fetch);
+    const { entries } = await getMfhIndex();
+    expect(new Set(entries.map(entry => entry.category))).toEqual(
+        new Set(['armor', 'weapons', 'items', 'skills', 'talents', 'gems'])
+    );
+    const interaction = {
+        deferReply: vi.fn(), editReply: vi.fn(),
+        options: { getString: key => key === 'category' ? 'weapons' : '粗製の重いハンマー' }
+    };
+    await handleMfhSearchCommand(interaction);
+    await handleMfhItemCommand(interaction);
+    expect(interaction.editReply).toHaveBeenCalledTimes(2);
+    for (const [reply] of interaction.editReply.mock.calls) {
+        const embed = reply.embeds[0].toJSON();
+        expect(embed.footer.text).toContain('保存データ');
+        expect(JSON.stringify(embed)).toContain('粗製の重いハンマー');
+        expect(JSON.stringify(embed)).not.toMatch(/undefined|gamedb\.wiki/);
+    }
+    expect(fetch).toHaveBeenCalledTimes(6);
+});
 
 it('MFHの部分障害では失敗・空のカテゴリだけ前回値を使い、復旧後は置き換える', async () => {
     let version = 1;
@@ -21,7 +45,7 @@ it('MFHの部分障害では失敗・空のカテゴリだけ前回値を使い�
     }));
 
     const lookup = async (category) => (await searchMfhEntries('Sample', { category })).map(entry => entry.name);
-    await getMfhIndex();
+    await getMfhIndex({ force: true });
     version = 2;
     await getMfhIndex({ force: true });
     expect(await lookup('weapons')).toEqual(['Sample2']);

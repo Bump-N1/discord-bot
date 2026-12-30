@@ -17,6 +17,7 @@ import {
 
 const MFH_COLOR = 0x8EA85A;
 const SOURCE_NAME = 'Mistfall Hunter GameDB';
+const LOCAL_SOURCE = 'MFH 日本語辞書（保存データ）';
 
 export const mfhSearchCommand = new SlashCommandBuilder()
     .setName('mfh-search')
@@ -122,7 +123,7 @@ function buildMfhSearchEmbed(keyword, entries) {
         .setColor(MFH_COLOR)
         .setDescription(`一致度が高い順に最大${entries.length}件を表示しています。詳細は \`/mfh-item\` で確認できます。`)
         .setFooter({
-            text: SOURCE_NAME
+            text: entries.some(entry => !entry.url) ? LOCAL_SOURCE : SOURCE_NAME
         })
         .setTimestamp();
 
@@ -142,7 +143,6 @@ function buildMfhDetailEmbed(entry) {
     const visibleTags = getVisibleMfhTags(entry, stats);
     const embed = new EmbedBuilder()
         .setTitle(`MFH詳細：${getMfhDisplayName(entry)}`)
-        .setURL(entry.url)
         .setColor(MFH_COLOR)
         .setDescription(formatDescription(entry.description))
         .addFields({
@@ -151,10 +151,11 @@ function buildMfhDetailEmbed(entry) {
             inline: true
         })
         .setFooter({
-            text: SOURCE_NAME
+            text: entry.url ? SOURCE_NAME : LOCAL_SOURCE
         })
         .setTimestamp();
 
+    if (entry.url) embed.setURL(entry.url);
     if (entry.iconUrl) {
         embed.setThumbnail(entry.iconUrl);
     }
@@ -177,7 +178,7 @@ function buildMfhDetailEmbed(entry) {
 
     embed.addFields({
         name: 'データ元',
-        value: `[${SOURCE_NAME}](${entry.url})`,
+        value: entry.url ? `[${SOURCE_NAME}](${entry.url})` : LOCAL_SOURCE,
         inline: false
     });
 
@@ -211,7 +212,8 @@ function formatMfhSearchEntry(entry) {
         ? `${truncateText(entry.description, 140)}\n`
         : '';
 
-    return `${originalName}${tags}${summary}[詳細ページを開く](${entry.url})`;
+    const source = entry.url ? `[詳細ページを開く](${entry.url})` : LOCAL_SOURCE;
+    return `${originalName}${tags}${summary}${source}`;
 }
 
 function getMfhDisplayName(entry) {
